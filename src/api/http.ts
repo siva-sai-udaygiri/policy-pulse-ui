@@ -1,100 +1,101 @@
-import { ApiError, type ProblemDetails } from "./problemDetails";
-
-
-type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+import { ApiError, type ProblemDetails } from "./problemDetails.ts";
 
 export type HttpRequestOptions = {
-  method?: HttpMethod;
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   headers?: Record<string, string>;
   body?: unknown;
   timeoutMs?: number;
+  signal?: AbortSignal;
 };
 
-const DEFAULT_TIMEOUT_MS = 10_000;
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-async function safeParseJson(response: Response): Promise<unknown | undefined> {
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("application/json")) {
-    return undefined;
-  }
+async function errorFrom(response: Response): Promise<ApiError> {
+  let payload: unknown;
   try {
-    return await response.json();
+    payload = await response.json();
   } catch {
-    return undefined;
+    /* An upstream proxy may return HTML. */
   }
+  const problem = isObject(payload) ? (payload as ProblemDetails) : undefined;
+  const detail = problem?.detail || problem?.message || problem?.title;
+  const fields = problem?.fieldErrors;
+  const message = [
+    detail || `Request failed (${response.status})`,
+    fields ? Object.values(fields).join(". ") : "",
+  ]
+    .filter(Boolean)
+    .join(". ");
+  return new ApiError(message, response.status, problem);
 }
 
-function toProblemDetails(payload: unknown): ProblemDetails | undefined {
-  if (!isObject(payload)) return undefined;
-
-  // Keep it permissive; we only map known fields.
-  const pd: ProblemDetails = {
-    type: typeof payload.type === "string" ? payload.type : undefined,
-    title: typeof payload.title === "string" ? payload.title : undefined,
-    status: typeof payload.status === "number" ? payload.status : undefined,
-    detail: typeof payload.detail === "string" ? payload.detail : undefined,
-    instance: typeof payload.instance === "string" ? payload.instance : undefined,
-    timestamp: typeof payload.timestamp === "string" ? payload.timestamp : undefined,
-    path: typeof payload.path === "string" ? payload.path : undefined,
-    traceId: typeof payload.traceId === "string" ? payload.traceId : undefined,
-    correlationId:
-      typeof payload.correlationId === "string" ? payload.correlationId : undefined,
-    errors: isObject(payload.errors) ? (payload.errors as Record<string, string[]>) : undefined,
-  };
-
-  // If it has none of the meaningful fields, treat it as not a ProblemDetails.
-  const hasAny =
-    pd.type || pd.title || pd.status || pd.detail || pd.instance || pd.path || pd.traceId;
-
-  return hasAny ? pd : undefined;
-}
-
-/**
- * Basic typed request:
- * - Returns T for success (2xx)
- * - Throws ApiError for non-2xx (with parsed ProblemDetails if present)
- */
-export async function http<T>(url: string, options: HttpRequestOptions = {}): Promise<T> {
+async function request<T>(
+  url: string,
+  options: HttpRequestOptions,
+  decode: (response: Response) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-
-  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
-
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const abort = () => controller.abort(options.signal?.reason);
+  options.signal?.addEventListener("abort", abort, { once: true });
+  if (options.signal?.aborted) abort();
+  const multipart = options.body instanceof FormData;
   try {
     const response = await fetch(url, {
       method: options.method ?? "GET",
       headers: {
-        "Content-Type": "application/json",
-        ...(options.headers ?? {}),
+        ...(options.body !== undefined && !multipart ? { "Content-Type": "application/json" } : {}),
+        ...options.headers,
       },
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body:
+        options.body === undefined
+          ? undefined
+          : multipart
+            ? (options.body as FormData)
+            : JSON.stringify(options.body),
       signal: controller.signal,
     });
-
-    const payload = await safeParseJson(response);
-
-    if (!response.ok) {
-      const problem = toProblemDetails(payload);
-      const message =
-        problem?.detail ||
-        problem?.title ||
-        `Request failed with status ${response.status}`;
-      throw new ApiError(message, response.status, problem);
-    }
-
-    // If no JSON body, return undefined as T (caller can use void)
-    return (payload as T) ?? (undefined as T);
-  } catch (err) {
-    // Timeout/abort is common and should be normalized
-    if (err instanceof DOMException && err.name === "AbortError") {
-      throw new ApiError(`Request timed out after ${timeoutMs}ms`, 408);
-    }
-    throw err;
+    if (!response.ok) throw await errorFrom(response);
+    return await decode(response);
+  } catch (error) {
+    if (options.signal?.aborted) throw new DOMException("Request cancelled", "AbortError");
+    if (controller.signal.aborted)
+      throw new ApiError(`Request timed out after ${timeoutMs / 1000} seconds. Please retry.`, 408);
+    if (error instanceof TypeError)
+      throw new ApiError("Cannot reach the service. Check the connection and retry.", 0);
+    throw error;
   } finally {
-    window.clearTimeout(timeoutId);
+    globalThis.clearTimeout(timeoutId);
+    options.signal?.removeEventListener("abort", abort);
   }
+}
+
+export function http<T>(url: string, options: HttpRequestOptions = {}): Promise<T> {
+  return request(url, options, async (response) => {
+    if (response.status === 204 || response.headers.get("content-length") === "0")
+      return undefined as T;
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!contentType.includes("json")) {
+      if (!(await response.text()).trim()) return undefined as T;
+      throw new ApiError(
+        "The service returned an unexpected response. Check the service connection.",
+        502,
+      );
+    }
+    try {
+      return (await response.json()) as T;
+    } catch {
+      throw new ApiError("The service returned invalid JSON. Please retry.", 502);
+    }
+  });
+}
+
+export function download(url: string, options: HttpRequestOptions = {}): Promise<Blob> {
+  return request(url, options, (response) => response.blob());
+}
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Something went wrong. Please retry.";
 }

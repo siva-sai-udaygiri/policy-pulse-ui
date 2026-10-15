@@ -1,486 +1,349 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type ChangeEvent,
-  type FormEvent,
-} from "react";
+import { useCallback, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { download, errorMessage, http } from "../api/http";
+import { policyUrl, type Page, type Policy } from "../api/services";
+import { Feedback, Pagination, Status } from "../components/Shared";
+import { money } from "../format";
+import { useRemote } from "../hooks/useRemote";
 
-type PolicyStatus = "ACTIVE" | "PENDING" | "EXPIRED" | string;
-
-type Policy = {
-  id: number;
-  policyNumber: string;
-  holderName: string;
-  status: PolicyStatus;
-  premium: number;
-  documentKey?: string | null;
-};
-
-type PolicyPageResponse = {
-  content: Policy[];
-  totalPages: number;
-  totalElements: number;
-  number: number;
-  size: number;
-  first: boolean;
-  last: boolean;
+const blank = {
+  policyNumber: "",
+  holderName: "",
+  status: "ACTIVE" as Policy["status"],
+  premium: "",
 };
 
 export default function PoliciesPage() {
-  const [policies, setPolicies] = useState<Policy[]>([]);
   const [status, setStatus] = useState("");
+  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
-  const [size] = useState(10);
-  const [totalPages, setTotalPages] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-
-  const [policyNumber, setPolicyNumber] = useState("");
-  const [holderName, setHolderName] = useState("");
-  const [newStatus, setNewStatus] = useState("ACTIVE");
-  const [premium, setPremium] = useState("");
+  const [sort, setSort] = useState("createdAt,desc");
+  const [form, setForm] = useState(blank);
   const [editingPolicyId, setEditingPolicyId] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const actionPending = useRef(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [deleteId, setDeleteId] = useState<number | null>(null);
+  const [uploadId, setUploadId] = useState<number | null>(null);
+  const load = useCallback(
+    (signal: AbortSignal) => {
+      const [sortBy, sortDir] = sort.split(",");
+      const params = new URLSearchParams({ page: String(page), size: "10", sortBy, sortDir });
+      if (status) params.set("status", status);
+      else if (query) params.set("policyNumber", query);
+      return http<Page<Policy>>(policyUrl(`${status ? "/search" : ""}?${params}`), { signal });
+    },
+    [page, status, query, sort],
+  );
+  const result = useRemote(load);
 
-  const [uploadingPolicyId, setUploadingPolicyId] = useState<number | null>(null);
-  const [downloadingPolicyId, setDownloadingPolicyId] = useState<number | null>(null);
-
-  const fileInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
-
-  async function loadPolicies(
-    selectedStatus: string,
-    currentPage: number,
-    currentSize: number,
-    signal?: AbortSignal
-  ) {
-    setLoading(true);
+  async function perform(action: () => Promise<void>, message: string) {
+    if (actionPending.current) return;
+    actionPending.current = true;
+    setBusy(true);
     setError("");
-
+    setSuccess("");
     try {
-      const url = selectedStatus
-        ? `http://localhost:8080/api/policies/search?status=${encodeURIComponent(
-          selectedStatus
-        )}&page=${currentPage}&size=${currentSize}`
-        : `http://localhost:8080/api/policies?page=${currentPage}&size=${currentSize}`;
-
-      const response = await fetch(url, { signal });
-
-      if (!response.ok) {
-        setError("Unable to load policies.");
-        setPolicies([]);
-        setTotalPages(0);
-        return;
-      }
-
-      const data: PolicyPageResponse = await response.json();
-      setPolicies(data.content ?? []);
-      setTotalPages(data.totalPages ?? 0);
-    } catch (err) {
-      if ((err as Error).name !== "AbortError") {
-        setError("Unable to load policies.");
-        setPolicies([]);
-        setTotalPages(0);
-      }
+      await action();
+      setSuccess(message);
+      result.reload();
+    } catch (error) {
+      setError(errorMessage(error));
     } finally {
-      setLoading(false);
+      actionPending.current = false;
+      setBusy(false);
     }
   }
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadPolicies(status, page, size, controller.signal);
-
-    return () => controller.abort();
-  }, [status, page, size]);
-
   function resetForm() {
-    setPolicyNumber("");
-    setHolderName("");
-    setNewStatus("ACTIVE");
-    setPremium("");
+    setForm(blank);
     setEditingPolicyId(null);
   }
-
-  function handleStatusChange(event: ChangeEvent<HTMLSelectElement>) {
-    setStatus(event.target.value);
-    setPage(0);
-  }
-
-  function handleEditClick(policy: Policy) {
-    setEditingPolicyId(policy.id);
-    setPolicyNumber(policy.policyNumber);
-    setHolderName(policy.holderName);
-    setNewStatus(policy.status);
-    setPremium(String(policy.premium));
-    setError("");
-  }
-
-  function handleCancelEdit() {
-    resetForm();
-    setError("");
-  }
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent) {
     event.preventDefault();
-    setError("");
-
-    const payload = {
-      policyNumber,
-      holderName,
-      status: newStatus,
-      premium: Number(premium),
-    };
-
-    try {
-      const url =
-        editingPolicyId === null
-          ? "http://localhost:8080/api/policies"
-          : `http://localhost:8080/api/policies/${editingPolicyId}`;
-
-      const method = editingPolicyId === null ? "POST" : "PUT";
-
-      const response = await fetch(url, {
-        method,
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-
-      if (!response.ok) {
-        setError(
-          editingPolicyId === null
-            ? "Unable to create policy."
-            : "Unable to update policy."
-        );
-        return;
-      }
-
-      resetForm();
-      setPage(0);
-      await loadPolicies(status, 0, size);
-    } catch {
-      setError(
-        editingPolicyId === null
-          ? "Unable to create policy."
-          : "Unable to update policy."
-      );
-    }
+    void perform(
+      async () => {
+        await http(policyUrl(editingPolicyId == null ? "" : `/${editingPolicyId}`), {
+          method: editingPolicyId == null ? "POST" : "PUT",
+          body: { ...form, premium: Number(form.premium) },
+        });
+        resetForm();
+        setPage(0);
+      },
+      editingPolicyId == null ? "Policy created." : "Policy updated.",
+    );
   }
-
-  async function handleDeletePolicy(id: number) {
+  function edit(policy: Policy) {
+    setEditingPolicyId(policy.id);
+    setForm({
+      policyNumber: policy.policyNumber,
+      holderName: policy.holderName,
+      status: policy.status,
+      premium: String(policy.premium),
+    });
     setError("");
-
-    try {
-      const response = await fetch(`http://localhost:8080/api/policies/${id}`, {
-        method: "DELETE",
-      });
-
-      if (!response.ok) {
-        setError("Unable to delete policy.");
-        return;
-      }
-
-      const nextPage = policies.length === 1 && page > 0 ? page - 1 : page;
-
-      if (nextPage !== page) {
-        setPage(nextPage);
-      } else {
-        await loadPolicies(status, page, size);
-      }
-    } catch {
-      setError("Unable to delete policy.");
-    }
+    setSuccess("");
+    document.getElementById("policy-number")?.focus();
   }
-
-  function openFilePicker(policyId: number) {
-    fileInputRefs.current[policyId]?.click();
+  async function upload(id: number, file: File) {
+    setUploadId(id);
+    await perform(async () => {
+      const body = new FormData();
+      body.append("file", file);
+      await http(policyUrl(`/${id}/document`), { method: "POST", body, timeoutMs: 60_000 });
+    }, "Document uploaded. Eligible customers will be notified.");
+    setUploadId(null);
   }
-
-  async function handleFileSelected(
-    policyId: number,
-    event: ChangeEvent<HTMLInputElement>
-  ) {
-    const file = event.target.files?.[0];
-
-    if (!file) {
-      return;
-    }
-
-    setError("");
-    setUploadingPolicyId(policyId);
-
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-
-      const response = await fetch(
-        `http://localhost:8080/api/policies/${policyId}/document`,
-        {
-          method: "POST",
-          body: formData,
-        }
-      );
-
-      if (!response.ok) {
-        setError("Unable to upload document.");
-        return;
-      }
-
-      await loadPolicies(status, page, size);
-    } catch {
-      setError("Unable to upload document.");
-    } finally {
-      setUploadingPolicyId(null);
-
-      if (fileInputRefs.current[policyId]) {
-        fileInputRefs.current[policyId]!.value = "";
-      }
-    }
-  }
-
-  async function handleDownloadDocument(policy: Policy) {
-    if (!policy.documentKey) {
-      setError("No document available for this policy.");
-      return;
-    }
-
-    setError("");
-    setDownloadingPolicyId(policy.id);
-
-    try {
-      const response = await fetch(
-        `http://localhost:8080/api/policies/${policy.id}/document`,
-        {
-          method: "GET",
-        }
-      );
-
-      if (!response.ok) {
-        setError("Unable to download document.");
-        return;
-      }
-
-      const blob = await response.blob();
-      const contentDisposition = response.headers.get("content-disposition");
-
-      let fileName = policy.documentKey;
-
-      if (contentDisposition) {
-        const match = contentDisposition.match(/filename="?(.*?)"?$/);
-        if (match?.[1]) {
-          fileName = match[1];
-        }
-      }
-
-      const downloadUrl = window.URL.createObjectURL(blob);
+  function downloadDocument(id: number) {
+    void perform(async () => {
+      const blob = await download(policyUrl(`/${id}/document`), { timeoutMs: 60_000 });
+      const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
-      link.href = downloadUrl;
-      link.download = fileName;
-      document.body.appendChild(link);
+      link.href = url;
+      link.download = `policy-${id}-document`;
+      document.body.append(link);
       link.click();
       link.remove();
-      window.URL.revokeObjectURL(downloadUrl);
-    } catch {
-      setError("Unable to download document.");
-    } finally {
-      setDownloadingPolicyId(null);
-    }
-  }
-
-  function renderDocumentLabel(policy: Policy) {
-    if (!policy.documentKey) {
-      return "No document";
-    }
-
-    return policy.documentKey;
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, "Document downloaded.");
   }
 
   return (
     <section>
-      <h1>Policies</h1>
-      <p>Policy list loaded from the Spring Boot backend.</p>
-
-      <form onSubmit={handleSubmit} style={{ marginBottom: "20px" }}>
-        <h2>{editingPolicyId === null ? "Create Policy" : "Edit Policy"}</h2>
-
-        <div
-          style={{
-            display: "flex",
-            gap: "10px",
-            flexWrap: "wrap",
-            marginBottom: "10px",
-          }}
-        >
-          <input
-            type="text"
-            placeholder="Policy Number"
-            value={policyNumber}
-            onChange={(e) => setPolicyNumber(e.target.value)}
-            required
-          />
-
-          <input
-            type="text"
-            placeholder="Holder Name"
-            value={holderName}
-            onChange={(e) => setHolderName(e.target.value)}
-            required
-          />
-
-          <select value={newStatus} onChange={(e) => setNewStatus(e.target.value)}>
-            <option value="ACTIVE">ACTIVE</option>
-            <option value="PENDING">PENDING</option>
-            <option value="EXPIRED">EXPIRED</option>
-          </select>
-
-          <input
-            type="number"
-            placeholder="Premium"
-            value={premium}
-            onChange={(e) => setPremium(e.target.value)}
-            required
-          />
-
-          <button type="submit">
-            {editingPolicyId === null ? "Create Policy" : "Update Policy"}
+      <div className="pageHeading">
+        <div>
+          <p className="eyebrow">Portfolio</p>
+          <h1>Policies</h1>
+          <p>Create coverage, manage policy details, and keep documents together.</p>
+        </div>
+        <button onClick={result.reload} disabled={result.loading || busy}>
+          Refresh
+        </button>
+      </div>
+      <form className="panel" onSubmit={submit}>
+        <h2>{editingPolicyId == null ? "Create policy" : `Edit policy #${editingPolicyId}`}</h2>
+        <fieldset disabled={busy} className="formGrid">
+          <label>
+            Policy number
+            <input
+              id="policy-number"
+              value={form.policyNumber}
+              maxLength={50}
+              required
+              onChange={(e) => setForm({ ...form, policyNumber: e.target.value })}
+            />
+          </label>
+          <label>
+            Holder name
+            <input
+              value={form.holderName}
+              maxLength={120}
+              required
+              onChange={(e) => setForm({ ...form, holderName: e.target.value })}
+            />
+          </label>
+          <label>
+            Status
+            <select
+              value={form.status}
+              onChange={(e) => setForm({ ...form, status: e.target.value as Policy["status"] })}
+            >
+              <option>ACTIVE</option>
+              <option>PENDING</option>
+              <option>EXPIRED</option>
+            </select>
+          </label>
+          <label>
+            Premium (USD)
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={form.premium}
+              required
+              onChange={(e) => setForm({ ...form, premium: e.target.value })}
+            />
+          </label>
+        </fieldset>
+        <div className="actions">
+          <button className="primary" disabled={busy}>
+            {busy ? "Saving…" : editingPolicyId == null ? "Create policy" : "Save changes"}
           </button>
-
-          {editingPolicyId !== null && (
-            <button type="button" onClick={handleCancelEdit}>
-              Cancel
+          {editingPolicyId != null && (
+            <button type="button" onClick={resetForm} disabled={busy}>
+              Cancel edit
             </button>
           )}
         </div>
       </form>
-
-      <div
-        style={{
-          marginBottom: "16px",
-          display: "flex",
-          gap: "12px",
-          alignItems: "center",
-        }}
-      >
-        <label htmlFor="statusFilter">Filter by status:</label>
-
-        <select id="statusFilter" value={status} onChange={handleStatusChange}>
-          <option value="">All</option>
-          <option value="ACTIVE">ACTIVE</option>
-          <option value="PENDING">PENDING</option>
-          <option value="EXPIRED">EXPIRED</option>
-        </select>
+      <Feedback error={error || result.error} success={success} />
+      <div className="toolbar">
+        <label>
+          Status
+          <select
+            value={status}
+            onChange={(e) => {
+              setStatus(e.target.value);
+              setPage(0);
+            }}
+          >
+            <option value="">All statuses</option>
+            <option>ACTIVE</option>
+            <option>PENDING</option>
+            <option>EXPIRED</option>
+          </select>
+        </label>
+        <form
+          className="searchForm"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setQuery(search.trim());
+            setPage(0);
+          }}
+        >
+          <label>
+            Policy number
+            <input
+              value={search}
+              disabled={!!status}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search policy number"
+            />
+          </label>
+          <button disabled={!!status}>Search</button>
+        </form>
+        <label>
+          Sort
+          <select
+            value={sort}
+            disabled={!!status}
+            onChange={(e) => {
+              setSort(e.target.value);
+              setPage(0);
+            }}
+          >
+            <option value="createdAt,desc">Newest first</option>
+            <option value="policyNumber,asc">Policy number</option>
+            <option value="premium,desc">Highest premium</option>
+            <option value="holderName,asc">Holder name</option>
+          </select>
+        </label>
       </div>
-
-      {loading && <p>Loading policies...</p>}
-      {error && <p>{error}</p>}
-
-      {!loading && !error && (
+      {status && (
+        <p className="muted">
+          Clear the status filter to search by policy number or change sorting.
+        </p>
+      )}
+      {result.loading && <p role="status">Loading policies…</p>}
+      {!result.loading && result.data && (
         <>
           <div className="tableWrap">
             <table className="table">
               <thead>
-              <tr>
-                <th>ID</th>
-                <th>Policy Number</th>
-                <th>Holder Name</th>
-                <th>Status</th>
-                <th>Premium</th>
-                <th>Document</th>
-                <th>Actions</th>
-              </tr>
+                <tr>
+                  <th>Policy</th>
+                  <th>Holder</th>
+                  <th>Status</th>
+                  <th>Premium</th>
+                  <th>Document</th>
+                  <th>Actions</th>
+                </tr>
               </thead>
               <tbody>
-              {policies.length > 0 ? (
-                policies.map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.id}</td>
-                    <td className="mono">{p.policyNumber}</td>
-                    <td>{p.holderName}</td>
+                {result.data.content.map((policy) => (
+                  <tr key={policy.id}>
                     <td>
-                        <span className={`pill pill-${String(p.status).toLowerCase()}`}>
-                          {p.status}
-                        </span>
+                      <strong>{policy.policyNumber}</strong>
+                      <small>#{policy.id}</small>
                     </td>
-                    <td>${p.premium}</td>
-                    <td style={{ maxWidth: "220px", wordBreak: "break-word" }}>
-                      {renderDocumentLabel(p)}
-                    </td>
+                    <td>{policy.holderName}</td>
                     <td>
-                      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                        <button type="button" onClick={() => handleEditClick(p)}>
-                          Edit
-                        </button>
-
-                        <button type="button" onClick={() => handleDeletePolicy(p.id)}>
-                          Delete
-                        </button>
-
+                      <Status value={policy.status} />
+                    </td>
+                    <td>{money(policy.premium)}</td>
+                    <td>
+                      <span>{policy.hasDocument ? "Available" : "No document"}</span>
+                      <div className="actions compact">
+                        <label className={`fileButton ${busy ? "disabled" : ""}`}>
+                          {uploadId === policy.id ? "Uploading…" : "Upload"}
+                          <input
+                            type="file"
+                            aria-label={`Upload document for ${policy.policyNumber}`}
+                            disabled={busy}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) void upload(policy.id, file);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
                         <button
-                          type="button"
-                          onClick={() => openFilePicker(p.id)}
-                          disabled={uploadingPolicyId === p.id}
+                          disabled={!policy.hasDocument || busy}
+                          onClick={() => downloadDocument(policy.id)}
                         >
-                          {uploadingPolicyId === p.id ? "Uploading..." : "Choose & Upload"}
+                          Download
                         </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadDocument(p)}
-                          disabled={!p.documentKey || downloadingPolicyId === p.id}
-                        >
-                          {downloadingPolicyId === p.id ? "Downloading..." : "Download"}
-                        </button>
-
-                        <input
-                          type="file"
-                          ref={(element) => {
-                            fileInputRefs.current[p.id] = element;
-                          }}
-                          style={{ display: "none" }}
-                          onChange={(event) => void handleFileSelected(p.id, event)}
-                        />
                       </div>
                     </td>
+                    <td>
+                      <div className="actions compact">
+                        <button onClick={() => edit(policy)} disabled={busy}>
+                          Edit
+                        </button>
+                        <Link to={`/billing?policyId=${policy.id}`}>Payments</Link>
+                        <Link to={`/customers?policyId=${policy.id}`}>Customers</Link>
+                        <button
+                          className="danger"
+                          onClick={() => setDeleteId(policy.id)}
+                          disabled={busy}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                      {deleteId === policy.id && (
+                        <div className="confirmation">
+                          <p>Delete {policy.policyNumber}?</p>
+                          <button
+                            className="danger"
+                            disabled={busy}
+                            onClick={() =>
+                              void perform(async () => {
+                                await http(policyUrl(`/${policy.id}`), { method: "DELETE" });
+                                setDeleteId(null);
+                                if (editingPolicyId === policy.id) resetForm();
+                                if (result.data?.content.length === 1 && page > 0)
+                                  setPage(page - 1);
+                              }, "Policy deleted.")
+                            }
+                          >
+                            Confirm delete
+                          </button>
+                          <button onClick={() => setDeleteId(null)} disabled={busy}>
+                            Keep policy
+                          </button>
+                        </div>
+                      )}
+                    </td>
                   </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={7}>No policies found</td>
-                </tr>
-              )}
+                ))}
+                {!result.data.content.length && (
+                  <tr>
+                    <td colSpan={6} className="empty">
+                      No policies match these filters. Create a policy above to get started.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
-
-          <div
-            style={{
-              marginTop: "16px",
-              display: "flex",
-              gap: "10px",
-              alignItems: "center",
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setPage((prev) => prev - 1)}
-              disabled={page === 0}
-            >
-              Previous
-            </button>
-
-            <span>
-              Page {page + 1} of {totalPages === 0 ? 1 : totalPages}
-            </span>
-
-            <button
-              type="button"
-              onClick={() => setPage((prev) => prev + 1)}
-              disabled={totalPages === 0 || page >= totalPages - 1}
-            >
-              Next
-            </button>
-          </div>
+          <Pagination
+            page={page}
+            totalPages={result.data.totalPages}
+            totalElements={result.data.totalElements}
+            onChange={setPage}
+            disabled={busy}
+          />
         </>
       )}
     </section>

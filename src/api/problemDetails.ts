@@ -8,6 +8,8 @@ export type ProblemDetails = {
   title?: string;
   status?: number;
   detail?: string;
+  message?: string;
+  fieldErrors?: Record<string, string>;
   instance?: string;
 
   // Common extras (optional)

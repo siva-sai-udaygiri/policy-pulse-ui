@@ -8,7 +8,10 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "lint": "eslint .",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test:browser": "node tests/browser-smoke.mjs",
+    "test:stack": "node tests/browser-stack-smoke.mjs",
+    "test:gateway": "node tests/gateway-smoke.mjs",
     "format": "prettier --write ."
   },
   "dependencies": {

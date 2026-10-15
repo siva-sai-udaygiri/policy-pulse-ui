@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { http } from "../api/http";
 import { ApiError } from "../api/problemDetails";
+import { healthUrl } from "../api/services";
 
 type HealthResponse = {
   status: "UP" | "DOWN";
@@ -21,9 +22,7 @@ export default function ApiDemoPage() {
     setErrorJson(null);
 
     try {
-      // Intentionally points to a non-existing endpoint for now.
-      // Later, when you add a backend, you can make it real.
-      const res = await http<HealthResponse>("/api/health", { timeoutMs: 3000 });
+      const res = await http<HealthResponse>(healthUrl, { timeoutMs: 3000 });
       setData(res);
     } catch (e) {
       if (e instanceof ApiError) {
@@ -41,11 +40,10 @@ export default function ApiDemoPage() {
 
   return (
     <section>
-      <h1>API Demo</h1>
+      <h1>Connection diagnostics</h1>
       <p>
-        Demonstrates typed HTTP client + Spring Boot-friendly error parsing. Right now it
-        calls <span className="mono">/api/health</span> (not implemented yet), so you should
-        see a handled error.
+        Check the Policy Service connection. This calls the health endpoint and shows its current
+        response.
       </p>
 
       <button onClick={callHealth} disabled={loading} className="btn">
