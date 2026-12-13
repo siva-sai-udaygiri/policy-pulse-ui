@@ -1,67 +1,36 @@
 # Policy Pulse UI
 
-A React and TypeScript frontend for Policy Pulse, a microservices-based insurance management application. It provides a centralized interface for managing insurance policies, customers, premium payments, documents, and notifications.
+Policy Pulse UI is a React and TypeScript frontend for a microservices-based insurance management platform. It provides a centralized interface for managing insurance policies, customers, premium payments, policy documents, and notifications.
+
+The application integrates with four independently maintained Spring Boot microservices using REST APIs, GraphQL, and event-driven backend communication.
 
 ## Technology Stack
 
 | Category | Technology |
 |---|---|
-| Frontend | React 19, TypeScript |
+| Frontend | React, TypeScript |
 | Build Tool | Vite |
 | Routing | React Router |
 | API Communication | REST, GraphQL, Fetch API |
 | Backend | Java, Spring Boot |
 | Database | PostgreSQL |
 | Event-Driven Messaging | Apache Kafka |
-| Service Communication | REST, GraphQL, gRPC |
+| Remote Procedure Calls | gRPC, Protocol Buffers |
+| Authentication and Authorization | Keycloak, OAuth2, JWT, Spring Security |
 | Payment Integration | Stripe |
 | Document Storage | Amazon S3 |
+| Database Migration | Flyway |
 | Containerization | Docker |
-| Web Server | Nginx |
+| Reverse Proxy | Nginx |
 | CI/CD | GitHub Actions |
 | Code Quality | ESLint, Prettier |
-
-## Application Features
-
-### Dashboard
-
-- Live policy, customer, billing, and notification metrics.
-- Recent activity and independent service availability indicators.
-- Partial failure handling when a backend service becomes unavailable.
-
-### Policy Management
-
-- Create, update, and delete insurance policies.
-- Search, filter, sort, and paginate policy records.
-- Upload and download policy documents.
-
-### Customer Management
-
-- Manage customer records through GraphQL.
-- Associate customers with insurance policies.
-- Configure email, SMS, and language preferences.
-
-### Billing and Payments
-
-- Create and retrieve premium payments.
-- Process payments using provider payment-method tokens.
-- Retry declined payments.
-- Preserve payment-creation idempotency keys across failed requests.
-
-### Notification Management
-
-- View notification history and delivery status.
-- Filter notifications by customer and status.
-- Retry failed deliveries.
-- Monitor asynchronous notification outcomes.
+| Testing | Unit, Integration, Browser and End-to-End Testing |
 
 ## System Architecture
 
-The frontend communicates with four independently maintained Spring Boot microservices.
-
 ```mermaid
 flowchart TD
-    U[User] --> UI[React TypeScript UI]
+    U[User] --> UI[React and TypeScript UI]
     UI --> G[Vite Proxy / Nginx]
 
     G -->|REST| P[Policy Service]
@@ -69,40 +38,215 @@ flowchart TD
     G -->|REST| B[Billing Service]
     G -->|REST| N[Notification Service]
 
+    P --> PDB[(Policy Database)]
+    C --> CDB[(Customer Database)]
+    B --> BDB[(Billing Database)]
+    N --> NDB[(Notification Database)]
+
     P --> S3[Amazon S3]
-    B --> S[Stripe]
-    B --> K[Apache Kafka]
-    K --> N
+    B -->|Payment API| S[Stripe]
+    S -->|Webhooks| B
+
+    P -->|Document Events| K[Apache Kafka]
+    B -->|Payment Events| K
+    K -->|Billing Events| N
+
+    C -->|REST| P
+    N -->|GraphQL| C
+
+    GC[gRPC Client / grpcurl] -->|gRPC| N
 ```
 
-Kafka messaging and gRPC communication operate within the backend service boundary.
+The React frontend communicates with backend services through REST and GraphQL. Kafka supports asynchronous event-driven communication, while the Notification Service exposes gRPC operations for supported backend clients.
 
-## Backend Microservices
+Keycloak and Spring Security provide authentication and authorization capabilities in the locally developed platform.
+
+## Microservices Overview
 
 | Microservice | Responsibility | Repository |
 |---|---|---|
-| Policy Service | Insurance policies and document management | [Source Code](https://github.com/siva-sai-udaygiri/policy-pulse-api) |
-| Customer Service | Customer profiles and preferences | [Source Code](https://github.com/siva-sai-udaygiri/policy-pulse-customer-service) |
-| Billing Service | Premium payments and Stripe integration | [Source Code](https://github.com/siva-sai-udaygiri/policy-pulse-billing-service) |
-| Notification Service | Event-driven notification delivery | [Source Code](https://github.com/siva-sai-udaygiri/policy-pulse-notification-service) |
+| Policy Service | Insurance policy and document management | [Source Code](https://github.com/siva-sai-udaygiri/policy-pulse-api) |
+| Customer Service | Customer profiles, policy associations, and preferences | [Source Code](https://github.com/siva-sai-udaygiri/policy-pulse-customer-service) |
+| Billing Service | Premium payments, Stripe integration, and reconciliation | [Source Code](https://github.com/siva-sai-udaygiri/policy-pulse-billing-service) |
+| Notification Service | Event-driven notifications, gRPC, and delivery management | [Source Code](https://github.com/siva-sai-udaygiri/policy-pulse-notification-service) |
 
-## Engineering Highlights
+Each microservice maintains its own application code, database responsibilities, configuration, tests, and deployment lifecycle.
 
-- Type-safe frontend development.
-- Modular UI architecture.
+## Application Features
+
+### Dashboard
+
+- Centralized overview of insurance operations.
+- Policy, customer, billing, and notification metrics.
+- Recent activity and service availability indicators.
+- Partial failure handling when backend services become unavailable.
+
+### Policy Management
+
+- Create, retrieve, update, and delete insurance policies.
+- Search and filter policies by status.
+- Pagination and sorting.
+- Manage policyholder information and premium amounts.
+- Upload and download policy documents through Amazon S3.
+
+### Customer Management
+
+- Create and manage customer profiles.
+- Communicate with Customer Service through GraphQL.
+- Associate customers with insurance policies.
+- Manage notification and language preferences.
+
+### Billing and Payment Management
+
+- Create and retrieve premium payments.
+- Process payments through Stripe integration.
+- Retry declined payments.
+- Monitor pending, paid, and failed payment statuses.
+- Support payment-creation idempotency.
+- Track payment processing and reconciliation outcomes.
+
+### Notification Management
+
+- View notification history.
+- Filter notifications by customer and delivery status.
+- Monitor asynchronous notification delivery.
+- Retry failed notifications.
+- Support event-driven notifications triggered by billing operations.
+
+## Service Communication
+
+Policy Pulse uses multiple communication mechanisms based on individual service requirements.
+
+| Source | Destination | Protocol |
+|---|---|---|
+| React UI | Policy Service | REST |
+| React UI | Customer Service | GraphQL |
+| React UI | Billing Service | REST |
+| React UI | Notification Service | REST |
+| Customer Service | Policy Service | REST |
+| Notification Service | Customer Service | GraphQL |
+| Billing Service | Notification Service | Kafka |
+| Policy Service | Kafka | Document events |
+| gRPC Client | Notification Service | gRPC |
+| Billing Service | Stripe | HTTPS REST API |
+| Stripe | Billing Service | Webhooks |
+| Policy Service | Amazon S3 | AWS SDK |
+
+### Communication Design
+
+- REST provides resource-oriented API communication.
+- GraphQL supports flexible customer data retrieval.
+- Kafka enables asynchronous event-driven workflows.
+- gRPC provides strongly typed remote procedure calls using Protocol Buffers.
+- Webhooks allow external payment providers to report payment outcomes asynchronously.
+
+## gRPC Integration
+
+The Notification Service exposes gRPC endpoints for notification-related operations.
+
+The implementation uses:
+
+- Protocol Buffer service definitions.
+- Strongly typed request and response messages.
+- gRPC server-side service implementations.
+- Notification submission and status retrieval.
+- Asynchronous notification processing.
+
+The gRPC interface can be exercised independently using tools such as `grpcurl`.
+
+The React frontend does not communicate directly with the gRPC server.
+
+## Event-Driven Billing and Notification Workflow
+
+```mermaid
+sequenceDiagram
+    participant UI as React UI
+    participant B as Billing Service
+    participant S as Stripe
+    participant DB as Billing Database
+    participant K as Kafka
+    participant N as Notification Service
+    participant C as Customer Service
+
+    UI->>B: Process premium payment
+    B->>S: Submit payment request
+    S-->>B: Payment result
+    B->>DB: Persist payment state and applicable outbox event
+    B-->>UI: Return payment response
+    B->>K: Publish outbox event asynchronously
+    K->>N: Consume billing event
+    N->>C: Retrieve customer preferences
+    C-->>N: Return customer information
+    N->>N: Process notification delivery
+    UI->>N: Retrieve notification status
+    N-->>UI: Return delivery status
+```
+
+The Billing Service uses a transactional outbox mechanism to support reliable event publishing. Notification Service consumes billing events and processes notification delivery independently.
+
+## Security Architecture
+
+The locally developed Policy Pulse platform uses Keycloak and Spring Security for identity management and protected service communication.
+
+Security capabilities include:
+
+- OAuth2-based authentication.
+- JWT token validation.
+- Role-based access control.
+- Protected backend endpoints.
+- Service-to-service authentication using OAuth2 client credentials.
+- Externalized sensitive configuration.
+
+```mermaid
+flowchart TD
+    U[User] --> UI[React Application]
+    UI <-->|Authentication| KC[Keycloak]
+    UI -->|Bearer JWT| API[Protected Backend APIs]
+    API --> V[Spring Security JWT Validation]
+    V --> R[Role-Based Authorization]
+
+    S1[Backend Service] -->|Client Credentials| KC
+    KC -->|Access Token| S1
+    S1 -->|Authenticated Request| S2[Another Backend Service]
+```
+
+Authentication and authorization behavior depends on the application profile and backend configuration.
+
+## Frontend Engineering Highlights
+
+- Component-based React architecture.
+- Type-safe development using TypeScript.
+- Reusable frontend components.
+- Centralized API communication.
 - API error and timeout handling.
 - Responsive application layout.
-- Payment request idempotency.
-- Independent service failure handling.
-- Automated API contract and browser testing.
-- Containerized frontend delivery.
-- Dependency vulnerability auditing.
+- Client-side routing.
+- Loading and error states.
+- Independent backend service failure handling.
+- Payment-creation idempotency support.
+- Automated browser and API contract verification.
+
+## Backend Engineering Highlights
+
+- Independently maintained microservices.
+- Event-driven architecture using Apache Kafka.
+- Transactional outbox pattern.
+- Payment reconciliation.
+- Asynchronous webhook processing.
+- REST, GraphQL, and gRPC communication.
+- Spring Security and OAuth2 integration.
+- PostgreSQL persistence.
+- Flyway database migrations.
+- Notification retry scheduling.
+- Docker-based application delivery.
+- Automated unit and integration testing.
 
 ## Project Structure
 
 ```text
 policy-pulse-ui/
-├── .github/workflows/
+├── .github/
+│   └── workflows/
 ├── docs/
 ├── nginx/
 ├── public/
@@ -124,13 +268,15 @@ policy-pulse-ui/
 
 - Node.js 22.14 or later
 - npm
-- Java and the backend microservices
+- Git
 - Docker for containerized execution
+- Running Policy Pulse backend services
 
 ### Clone the Repository
 
 ```bash
 git clone https://github.com/siva-sai-udaygiri/policy-pulse-ui.git
+
 cd policy-pulse-ui
 ```
 
@@ -140,17 +286,17 @@ cd policy-pulse-ui
 npm ci
 ```
 
-### Start the Application
+### Start the Development Server
 
 ```bash
 npm run dev
 ```
 
-Open:
+Open the application in your browser:
 
 http://localhost:5173
 
-## Backend Configuration
+## Backend Service Configuration
 
 | Service | Default Port | API Route |
 |---|---:|---|
@@ -160,11 +306,25 @@ http://localhost:5173
 | Notification Service | 8083 | `/api/notifications` |
 | React UI | 5173 | `/` |
 
-Use `.env.example` to configure local environment overrides.
+Refer to `.env.example`, Vite configuration, and backend application configuration for environment-specific settings.
 
-Do not store credentials or secret keys in frontend environment variables.
+Never store backend credentials, private API keys, or OAuth2 client secrets in frontend environment variables.
 
-## Testing and Code Quality
+## Testing Strategy
+
+The project uses multiple testing approaches to verify frontend behavior and backend integration.
+
+| Testing Type | Purpose |
+|---|---|
+| Unit Testing | Verify individual functionality |
+| API Contract Testing | Validate request and response behavior |
+| Browser Testing | Verify user interface workflows |
+| Integration Testing | Verify interactions between application components |
+| End-to-End Testing | Validate complete application workflows |
+| Security Auditing | Identify dependency vulnerabilities |
+| Gateway Testing | Verify routing and security headers |
+
+### Run Tests and Quality Checks
 
 ```bash
 npm run lint
@@ -173,37 +333,73 @@ npm run build
 npm audit --audit-level=high
 ```
 
-Additional verification commands:
+### Additional Verification
 
-| Command | Purpose |
-|---|---|
-| `npm run test:browser` | Browser tests using controlled API responses |
-| `npm run test:stack` | End-to-end testing against the running local stack |
-| `npm run test:gateway` | Nginx routing and security-header verification |
+```bash
+npm run test:browser
+npm run test:stack
+npm run test:gateway
+```
 
-Detailed verification documentation is available in the `docs` directory.
+Full-stack verification requires the appropriate backend services to be running.
 
-## Docker
+## Docker and Nginx
 
-Build the frontend container:
+The frontend supports containerized deployment using Docker.
+
+### Build the Docker Image
 
 ```bash
 docker build -t policy-pulse-ui .
 ```
 
-Nginx serves the compiled React application and proxies API requests to the backend services. The container requires access to the configured upstream services.
+Nginx serves the compiled React application and proxies API requests to the configured backend services.
 
-## Continuous Integration
+Containerized execution requires network connectivity to the backend services.
 
-GitHub Actions supports automated dependency installation, security auditing, linting, test execution, production builds, and artifact generation.
+## Continuous Integration and Delivery
 
-## Security and Development Notes
+GitHub Actions workflows support automated software verification and build processes.
 
-- Payment processing uses provider tokens rather than collecting raw card details.
-- Local sandbox payments and notifications can simulate external operations.
-- Backend credentials remain outside the browser.
-- Production exposure requires appropriate authentication, authorization, and infrastructure configuration.
+The frontend verification process includes:
+
+- Dependency installation.
+- Dependency security auditing.
+- ESLint verification.
+- Automated tests.
+- Production builds.
+- Build artifact generation.
+
+The independently maintained backend repositories contain their own build and verification configurations.
+
+## Engineering Design Principles
+
+- Separation of concerns.
+- Independent service ownership.
+- Modular application architecture.
+- Asynchronous event processing.
+- API-driven communication.
+- Type-safe frontend development.
+- Reliable payment and notification workflows.
+- Externalized configuration.
+- Automated testing and regression verification.
+- Security-conscious application development.
+
+## Production Readiness Considerations
+
+Before exposing the platform to production workloads, additional verification should cover:
+
+- Secure credential management.
+- End-to-end authentication and authorization.
+- Dependency and container vulnerability remediation.
+- Monitoring and distributed tracing.
+- Infrastructure and deployment configuration.
+- Performance and concurrency testing.
+- Payment provider integration verification.
+- Backup and disaster recovery.
 
 ## Project Objective
 
-Policy Pulse demonstrates full-stack software engineering through independently maintained microservices, distributed communication, insurance business workflows, automated testing, and containerized application delivery.
+Policy Pulse is a full-stack insurance management project demonstrating enterprise software engineering concepts through independently maintained microservices, distributed communication, event-driven architecture, payment processing, cloud document storage, authentication, automated testing, and containerized application delivery.
+
+The project is maintained for hands-on software engineering practice and portfolio development.
